@@ -1,3 +1,8 @@
+"""
+finetune_rafdb_v13.py — corrected
+Adds: test eval, Sad sub-emotion check, comparison vs v12.3
+Weight: 1.20 (safer — v12.3 already at 81.25% Negative)
+"""
 import os
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
 os.environ['OMP_NUM_THREADS'] = '8'
@@ -6,7 +11,9 @@ import numpy as np
 import tensorflow as tf
 from tensorflow import keras
 from keras import layers, models, callbacks, regularizers
-from sklearn.metrics import classification_report
+from sklearn.metrics import classification_report, confusion_matrix
+import matplotlib.pyplot as plt
+import seaborn as sns
 import random
 
 tf.config.threading.set_inter_op_parallelism_threads(8)
@@ -14,18 +21,23 @@ tf.config.threading.set_intra_op_parallelism_threads(8)
 keras.config.enable_unsafe_deserialization()
 
 DATA_PATH = os.path.expanduser("~/Signify/Signify_Model/landmarks/fer_raf_merged")
-BASE_MODEL = os.path.expanduser("~/Signify/Signify_Model/models/face_fer2025_hybrid_v12_3/emotion_v12_3_best.keras")
+BASE_MODEL = "models/face_fer2025_hybrid_v12_3/emotion_v12_3_best.keras"
 MODELS_PATH = "models/face_fer2025_hybrid_v13_rafdb"
 os.makedirs(MODELS_PATH, exist_ok=True)
 
 BATCH_SIZE = 256
 EPOCHS = 15
-BASE_LR = 5e-5 # Low LR to preserve FER2025 knowledge
+BASE_LR = 5e-5
 SEED = 42
+
+CLASS_NAMES = ["Positive", "Negative", "Surprise", "Neutral"]
+NUM_CLASSES = 4
 
 np.random.seed(SEED); tf.random.set_seed(SEED); random.seed(SEED)
 
-# --- Build v12.3 Architecture ---
+# ============================================
+# ARCHITECTURE (same as v12.2/v12.3)
+# ============================================
 def se_block(x, ratio=8):
     ch = x.shape[-1]; s = layers.GlobalAveragePooling2D()(x)
     s = layers.Dense(max(ch // ratio, 4), activation='relu')(s)
@@ -88,34 +100,56 @@ def build_model():
     combined = layers.BatchNormalization()(combined)
     combined = layers.Activation('relu')(combined)
     combined = layers.Dropout(0.4)(combined)
-    out = layers.Dense(4, activation='softmax')(combined)
+    out = layers.Dense(NUM_CLASSES, activation='softmax')(combined)
     return models.Model(inputs=[img_input, lm_input, eng_input], outputs=out)
 
-# --- Load Data ---
-print("Loading Data...")
+# ============================================
+# LOAD DATA (both y and y7)
+# ============================================
+print("=" * 60); print("📥 Loading merged data"); print("=" * 60)
+
 X_train = np.load(f"{DATA_PATH}/X_train.npy").astype(np.float32)
 L_train = np.load(f"{DATA_PATH}/L_train.npy").astype(np.float32)
 E_train = np.load(f"{DATA_PATH}/E_train.npy").astype(np.float32)
-y_train_orig = np.load(f"{DATA_PATH}/y_train.npy")
-y_train = keras.utils.to_categorical(y_train_orig, 4)
+y_train = np.load(f"{DATA_PATH}/y_train.npy")
+y7_train = np.load(f"{DATA_PATH}/y7_train.npy")
 
 X_val = np.load(f"{DATA_PATH}/X_val.npy").astype(np.float32)
 L_val = np.load(f"{DATA_PATH}/L_val.npy").astype(np.float32)
 E_val = np.load(f"{DATA_PATH}/E_val.npy").astype(np.float32)
-y_val_orig = np.load(f"{DATA_PATH}/y_val.npy")
-y_val = keras.utils.to_categorical(y_val_orig, 4)
+y_val = np.load(f"{DATA_PATH}/y_val.npy")
 
-train_ds = tf.data.Dataset.from_tensor_slices(((X_train, L_train, E_train), y_train)).batch(BATCH_SIZE).prefetch(tf.data.AUTOTUNE)
-val_ds = tf.data.Dataset.from_tensor_slices(((X_val, L_val, E_val), y_val)).batch(BATCH_SIZE).prefetch(tf.data.AUTOTUNE)
+X_test = np.load(f"{DATA_PATH}/X_test.npy").astype(np.float32)
+L_test = np.load(f"{DATA_PATH}/L_test.npy").astype(np.float32)
+E_test = np.load(f"{DATA_PATH}/E_test.npy").astype(np.float32)
+y_test = np.load(f"{DATA_PATH}/y_test.npy")
+y7_test = np.load(f"{DATA_PATH}/y7_test.npy")
 
-# --- Build and Load Weights ---
-print("Building Model & Loading v12.3 Weights...")
+print(f"Train: {X_train.shape} | 4-class: {np.bincount(y_train, minlength=4)}")
+print(f"Val:   {X_val.shape}")
+print(f"Test:  {X_test.shape}")
+
+y_train_cat = keras.utils.to_categorical(y_train, NUM_CLASSES).astype(np.float32)
+y_val_cat = keras.utils.to_categorical(y_val, NUM_CLASSES).astype(np.float32)
+
+train_ds = tf.data.Dataset.from_tensor_slices(((X_train, L_train, E_train), y_train_cat)).shuffle(8000, seed=SEED).batch(BATCH_SIZE).prefetch(tf.data.AUTOTUNE)
+val_ds = tf.data.Dataset.from_tensor_slices(((X_val, L_val, E_val), y_val_cat)).batch(BATCH_SIZE).prefetch(tf.data.AUTOTUNE)
+
+# ============================================
+# BUILD + LOAD v12.3
+# ============================================
+print(f"\n🔨 Building + loading v12.3 weights")
 model = build_model()
 model.load_weights(BASE_MODEL)
+print(f"✅ Base = v12.3 (86.33% | Neg 81.25% | Sad 76.5%)")
 
-# --- Compile ---
-# Using v12.3 weights: Negative 1.45, Neutral 1.0
-class_weights = {0: 1.0, 1: 1.45, 2: 1.05, 3: 1.0}
+# ============================================
+# COMPILE — weight 1.20 (v12.3 already at 81.25%, RAF adds data)
+# ============================================
+class_weights = {0: 1.0, 1: 1.20, 2: 1.05, 3: 1.0}
+print(f"\n📊 Class weights: {class_weights}")
+print(f"   Negative 1.20 (moderate — v12.3 already at 81.25%)")
+print(f"   RAF-DB adds 1,607 Sad samples for the boost")
 
 model.compile(
     optimizer=keras.optimizers.AdamW(learning_rate=BASE_LR, weight_decay=1e-4),
@@ -123,15 +157,95 @@ model.compile(
     metrics=['accuracy']
 )
 
-# --- Fine-tune ---
-print("Fine-tuning...")
+# ============================================
+# TRAIN
+# ============================================
 callbacks_list = [
-    callbacks.ModelCheckpoint(f"{MODELS_PATH}/emotion_v13_best.keras", monitor='val_accuracy', save_best_only=True, verbose=1),
-    callbacks.EarlyStopping(monitor='val_accuracy', patience=4, restore_best_weights=True)
+    callbacks.ModelCheckpoint(f"{MODELS_PATH}/emotion_v13_raf_best.keras",
+                              monitor='val_accuracy', save_best_only=True, verbose=1),
+    callbacks.EarlyStopping(monitor='val_accuracy', patience=4,
+                            restore_best_weights=True, verbose=1),
 ]
 
-model.fit(train_ds, validation_data=val_ds, epochs=EPOCHS, class_weight=class_weights, callbacks=callbacks_list)
+print("\n" + "=" * 60); print(f"🚀 Fine-tuning (LR={BASE_LR}, {EPOCHS} epochs)"); print("=" * 60)
+model.fit(train_ds, validation_data=val_ds, epochs=EPOCHS,
+          class_weight=class_weights, callbacks=callbacks_list, verbose=1)
 
-print("\n✅ Fine-tuning Complete!")
-print(f"Model saved to: {MODELS_PATH}/emotion_v13_best.keras")
-print("Next: Run your reexport script on this new model.")
+# ============================================
+# FULL TEST EVALUATION
+# ============================================
+print("\n" + "=" * 60); print("📊 EVALUATING v13-RAF"); print("=" * 60)
+
+def predict_tta(X, L, E, batch=128):
+    p1 = model.predict([X, L, E], batch_size=batch, verbose=0)
+    Xf = X[:, :, ::-1, :]
+    p2 = model.predict([Xf, L, E], batch_size=batch, verbose=0)
+    return (p1 + p2) / 2.0
+
+p_single = model.predict([X_test, L_test, E_test], batch_size=256, verbose=0)
+pred_single = np.argmax(p_single, axis=1)
+acc_single = (pred_single == y_test).mean() * 100
+
+y_prob = predict_tta(X_test, L_test, E_test)
+y_pred = np.argmax(y_prob, axis=1)
+acc_tta = (y_pred == y_test).mean() * 100
+
+print(f"\n✅ Single-pass: {acc_single:.2f}%")
+print(f"✅ TTA:         {acc_tta:.2f}%")
+
+print("\n📋 Classification Report (TTA):")
+print(classification_report(y_test, y_pred, target_names=CLASS_NAMES, digits=4))
+
+print("📊 Per-Class (TTA):")
+for i, name in enumerate(CLASS_NAMES):
+    mask = y_test == i
+    cls_acc = (y_pred[mask] == i).mean() * 100
+    verdict = "✅" if cls_acc >= 0.80 else ("⚠️" if cls_acc >= 0.65 else "❌")
+    print(f"  {verdict} {name:<10} → {cls_acc:.2f}%")
+
+# ============================================
+# SAD SUB-EMOTION CHECK (the whole point of RAF-DB)
+# ============================================
+NEG_SUBS = {0: "Angry", 1: "Disgust", 2: "Fear", 5: "Sad"}
+print("\n📊 Negative sub-emotion breakdown (was v12.3: Angry 82.2, Disgust 87.9, Fear 78.4, Sad 76.5):")
+for sub_id, sub_name in NEG_SUBS.items():
+    mask = (y7_test == sub_id)
+    n = int(mask.sum())
+    if n == 0: continue
+    correct = int((y_pred[mask] == 1).sum())
+    acc = correct / n * 100
+    verdict = "✅" if acc >= 0.80 else ("⚠️" if acc >= 0.65 else "❌")
+    print(f"  {verdict} {sub_name:<10} → {acc:.2f}%  ({correct}/{n})")
+
+# Confusion matrix
+cm = confusion_matrix(y_test, y_pred)
+plt.figure(figsize=(8, 6))
+sns.heatmap(cm, annot=True, fmt='d', cmap='Blues',
+            xticklabels=CLASS_NAMES, yticklabels=CLASS_NAMES)
+plt.title(f'v13-RAF | TTA acc={acc_tta:.2f}%')
+plt.tight_layout()
+plt.savefig(f"{MODELS_PATH}/cm_v13_raf.png", dpi=150)
+plt.close()
+
+model.save(f"{MODELS_PATH}/emotion_v13_raf.keras")
+np.save(f"{MODELS_PATH}/test_probs_v13_raf.npy", y_prob)
+
+# ============================================
+# FINAL COMPARISON
+# ============================================
+neg_acc = (y_pred[y_test == 1] == 1).mean() * 100
+sad_acc = (y_pred[y7_test == 5] == 1).mean() * 100
+
+print("\n" + "=" * 60)
+print("📊 FINAL COMPARISON")
+print("=" * 60)
+print(f"  {'Model':<12} | {'Overall':<10} | {'Negative':<10} | {'Sad':<8}")
+print("-" * 50)
+print(f"  {'v12.3':<12} | {'86.33%':<10} | {'81.25%':<10} | {'76.50%'}")
+print(f"  {'v13-RAF':<12} | {f'{acc_tta:.2f}%':<10} | {f'{neg_acc:.2f}%':<10} | {f'{sad_acc:.2f}%'}")
+print("=" * 60)
+
+if acc_tta >= 86.33:
+    print("🏆 v13-RAF wins — deploy this")
+else:
+    print("⚠️ v12.3 wins — deploy v12.3 (86.33%)")

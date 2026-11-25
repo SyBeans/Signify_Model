@@ -1,7 +1,7 @@
 """
-extract_rafdb.py
-Extracts RAF-DB (Basic Emotion) using the exact same pipeline as FER2025.
-Caps Happy and Neutral so they don't overpower the Negative classes.
+extract_rafdb.py — v2 (RAF-DB tuned filter)
+Extracts RAF-DB (Basic Emotion) using the same pipeline as FER2025,
+but with thresholds loosened for RAF-DB's pre-cropped/pre-aligned format.
 """
 import os
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
@@ -17,16 +17,13 @@ import glob
 # ============================================
 # CONFIG
 # ============================================
-RAFDB_PATH = os.path.expanduser("~/Signify/Signify_Model/datasets/RAF-DB")
+RAFDB_PATH = os.path.expanduser("~/Signify/Signify_Model/datasets/RAF-DB/datasets")
 OUTPUT_PATH = os.path.expanduser("~/Signify/Signify_Model/landmarks/rafdb_extracted")
 
 IMG_SIZE = 48
 NUM_LANDMARKS = 468
 RAW_LANDMARK_DIM = NUM_LANDMARKS * 2
 
-# RAF-DB 7-class folder mapping to FER2025 IDs (0-6)
-# RAF: 1=Surprise, 2=Fear, 3=Disgust, 4=Happy, 5=Sad, 6=Angry, 7=Neutral
-# FER: 0=Angry, 1=Disgust, 2=Fear, 3=Happy, 4=Neutral, 5=Sad, 6=Surprise
 RAF_TO_FER = {
     "6": 0, # Angry
     "3": 1, # Disgust
@@ -37,15 +34,14 @@ RAF_TO_FER = {
     "1": 6, # Surprise
 }
 
-# Caps per split (Train) to prevent Happy/Neutral from overwhelming
 TRAIN_CAPS = {
-    0: 1000, # Angry (we want all ~867)
-    1: 800,  # Disgust (we want all ~725)
-    2: 500,  # Fear (we want all ~355)
-    3: 2000, # Happy (Cap to 2000)
-    4: 2500, # Neutral (Cap to 2500)
-    5: 2500, # Sad (We want all ~2250)
-    6: 1500, # Surprise (We want all ~1298)
+    0: 1000, # Angry
+    1: 800,  # Disgust
+    2: 500,  # Fear
+    3: 2000, # Happy
+    4: 2500, # Neutral
+    5: 2500, # Sad
+    6: 1500, # Surprise
 }
 
 os.makedirs(OUTPUT_PATH, exist_ok=True)
@@ -58,14 +54,17 @@ face_mesh = mp_face_mesh.FaceMesh(
     refine_landmarks=False, min_detection_confidence=0.3
 )
 
-MIN_LANDMARKS = 450
-MIN_FACE_SIZE = 0.15
-MAX_FACE_SIZE = 0.90
-MIN_ASPECT    = 0.6
-MAX_ASPECT    = 1.6
-MIN_BLUR_VAR  = 30
-MIN_BRIGHT    = 0.15
-MAX_BRIGHT    = 0.85
+# ============================================
+# QUALITY FILTER — LOOSENED FOR RAF-DB
+# ============================================
+MIN_LANDMARKS = 400       # was 450
+MIN_FACE_SIZE = 0.05      # was 0.15 — RAF face might be pre-cropped small
+MAX_FACE_SIZE = 1.10      # was 0.90 — RAF face FILLS frame (allow >0.9)
+MIN_ASPECT    = 0.5       # was 0.6
+MAX_ASPECT    = 2.0       # was 1.6
+MIN_BLUR_VAR  = 5         # was 30 — RAF compressed JPEGs have low Laplacian
+MIN_BRIGHT    = 0.05      # was 0.15
+MAX_BRIGHT    = 0.95      # was 0.85
 
 def passes_quality(gray_full, face_w, face_h, num_landmarks):
     if num_landmarks < MIN_LANDMARKS: return False
@@ -102,17 +101,17 @@ def extract_both(image_bgr):
     cx = (min(xs) + max(xs)) / 2
     cy = (min(ys) + max(ys)) / 2
     size = max(face_w, face_h) * 1.55
-    
+
     y0 = max(0.0, cy - size * 0.65); y1 = min(1.0, cy + size * 0.35)
     x0 = max(0.0, cx - size * 0.50); x1 = min(1.0, cx + size * 0.50)
-    
+
     px1, py1 = int(x0 * w), int(y0 * h)
     px2, py2 = int(x1 * w), int(y1 * h)
     if px2 <= px1 or py2 <= py1: return None, None
-    
+
     crop = image_bgr[py1:py2, px1:px2]
     if crop.size == 0: return None, None
-    
+
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
     gray = cv2.resize(gray, (IMG_SIZE, IMG_SIZE), interpolation=cv2.INTER_AREA)
     return gray, lm_vec
@@ -120,54 +119,53 @@ def extract_both(image_bgr):
 def process_split(split_name):
     print(f"\n📦 Processing RAF-DB {split_name.upper()}")
     split_path = os.path.join(RAFDB_PATH, split_name)
-    
+
     X_list, L_list, y_list = [], [], []
-    
+
     for raf_id, fer_id in RAF_TO_FER.items():
         folder = os.path.join(split_path, raf_id)
         if not os.path.isdir(folder):
             print(f"⚠️ Missing folder: {folder}")
             continue
-            
+
         images = glob.glob(os.path.join(folder, "*.jpg")) + glob.glob(os.path.join(folder, "*.png"))
         random.shuffle(images)
-        
+
         cap = TRAIN_CAPS.get(fer_id, 99999) if split_name == "train" else 99999
-        
+
         count = 0
         skipped = 0
         pbar = tqdm(total=min(len(images), cap), desc=f"Class {fer_id}")
-        
+
         for img_path in images:
             if count >= cap: break
-            
+
             img = cv2.imread(img_path)
             if img is None: continue
-            
+
             crop, lm_vec = extract_both(img)
             if crop is None:
                 skipped += 1
                 continue
-                
+
             X_list.append(crop)
             L_list.append(lm_vec)
             y_list.append(fer_id)
             count += 1
             pbar.update(1)
         pbar.close()
-        print(f"  ✅ FER ID {fer_id}: {count} saved, {skipped} rejected")
-        
+        pass_pct = count / max(count + skipped, 1) * 100
+        print(f"  ✅ FER ID {fer_id}: {count} saved, {skipped} rejected  ({pass_pct:.1f}% pass)")
+
     return np.array(X_list, dtype=np.uint8), np.array(L_list, dtype=np.float32), np.array(y_list, dtype=np.int32)
 
 X_train, L_train, y_train = process_split("train")
 X_test, L_test, y_test = process_split("test")
 face_mesh.close()
 
-# Reshape X to match model format
 X_train = X_train.reshape(-1, IMG_SIZE, IMG_SIZE, 1).astype(np.float32) / 255.0
 X_test = X_test.reshape(-1, IMG_SIZE, IMG_SIZE, 1).astype(np.float32) / 255.0
 
-# Split train into train/val (90/10)
 from sklearn.model_selection import train_test_split
 X_tr, X_val, L_tr, L_val, y_tr, y_val = train_test_split(
     X_train, L_train, y_train, test_size=0.1, random_state=SEED, stratify=y_train
@@ -177,15 +175,18 @@ print(f"\n✅ Final RAF-DB Splits:")
 print(f"  Train: X={X_tr.shape}, L={L_tr.shape}")
 print(f"  Val:   X={X_val.shape}, L={L_val.shape}")
 print(f"  Test:  X={X_test.shape}, L={L_test.shape}")
+print(f"\n  7-class train distribution:")
+names = ['Angry','Disgust','Fear','Happy','Neutral','Sad','Surprise']
+for i, n in enumerate(names):
+    cnt = int((y_tr == i).sum())
+    print(f"    {n:<10}: {cnt:>5}")
 
 np.save(f"{OUTPUT_PATH}/X_train.npy", X_tr)
 np.save(f"{OUTPUT_PATH}/L_train.npy", L_tr)
 np.save(f"{OUTPUT_PATH}/y_train.npy", y_tr)
-
 np.save(f"{OUTPUT_PATH}/X_val.npy", X_val)
 np.save(f"{OUTPUT_PATH}/L_val.npy", L_val)
 np.save(f"{OUTPUT_PATH}/y_val.npy", y_val)
-
 np.save(f"{OUTPUT_PATH}/X_test.npy", X_test)
 np.save(f"{OUTPUT_PATH}/L_test.npy", L_test)
 np.save(f"{OUTPUT_PATH}/y_test.npy", y_test)
