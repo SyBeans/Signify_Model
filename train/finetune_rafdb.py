@@ -146,7 +146,7 @@ print(f"✅ Base = v12.3 (86.33% | Neg 81.25% | Sad 76.5%)")
 # ============================================
 # COMPILE — weight 1.20 (v12.3 already at 81.25%, RAF adds data)
 # ============================================
-class_weights = {0: 1.0, 1: 1.20, 2: 1.05, 3: 1.0}
+class_weights = {0: 1.0, 1: 1.45, 2: 1.05, 3: 1.0}
 print(f"\n📊 Class weights: {class_weights}")
 print(f"   Negative 1.20 (moderate — v12.3 already at 81.25%)")
 print(f"   RAF-DB adds 1,607 Sad samples for the boost")

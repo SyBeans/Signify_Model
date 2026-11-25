@@ -1,0 +1,25 @@
+nohup: ignoring input
+2026-11-25 11:15:54.382118: E external/local_xla/xla/stream_executor/cuda/cuda_fft.cc:479] Unable to register cuFFT factory: Attempting to register factory for plugin cuFFT when one has already been registered
+2026-11-25 11:15:54.777735: E external/local_xla/xla/stream_executor/cuda/cuda_dnn.cc:10575] Unable to register cuDNN factory: Attempting to register factory for plugin cuDNN when one has already been registered
+2026-11-25 11:15:54.779153: E external/local_xla/xla/stream_executor/cuda/cuda_blas.cc:1442] Unable to register cuBLAS factory: Attempting to register factory for plugin cuBLAS when one has already been registered
+/home/syy/Signify/Signify_Model/venv_train/lib/python3.12/site-packages/keras/src/trainers/epoch_iterator.py:74: UserWarning: `shuffle=True` was passed, but will be ignored since the data `x` was provided as a tf.data.Dataset. The Dataset is expected to already be shuffled (via `.shuffle(buffer_size)`).
+  self.data_adapter = data_adapters.get_data_adapter(
+============================================================
+📥 Loading merged data
+============================================================
+Train: (135958, 48, 48, 1) | 4-class: [33800 34997 33102 34059]
+Val:   (16885, 48, 48, 1)
+Test:  (18789, 48, 48, 1)
+
+🔨 Building + loading v12.3 weights
+✅ Base = v12.3 (86.33% | Neg 81.25% | Sad 76.5%)
+
+📊 Class weights: {0: 1.0, 1: 1.45, 2: 1.05, 3: 1.0}
+   Negative 1.20 (moderate — v12.3 already at 81.25%)
+   RAF-DB adds 1,607 Sad samples for the boost
+
+============================================================
+🚀 Fine-tuning (LR=5e-05, 15 epochs)
+============================================================
+Epoch 1/15
+[1m  1/532[0m [37m━━━━━━━━━━━━━━━━━━━━[0m [1m2:39:44[0m 18s/step - accuracy: 0.9375 - loss: 0.4919[1m  2/532[0m [37m━━━━━━━━━━━━━━━━━━━━[0m [1m28:40[0m 3s/step - accuracy: 0.9258 - loss: 0.4959   
