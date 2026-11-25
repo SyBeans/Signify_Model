@@ -19,7 +19,7 @@ EXACTLY, or the model gets out-of-distribution input.
 import os
 import numpy as np
 
-DATA_PATH = os.path.expanduser("~/Signify/Signify_Model/landmarks/fer2025_v13_balanced")
+DATA_PATH = os.path.expanduser("~/Signify/Signify_Model/landmarks/rafdb_extracted")
 
 NUM_LANDMARKS = 468
 RAW_LANDMARK_DIM = NUM_LANDMARKS * 2   # 936

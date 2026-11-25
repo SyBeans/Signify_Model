@@ -4,3 +4,4 @@ opencv-python
 mediapipe==0.10.13
 tqdm
 protobuf==4.25.9
+scikit-learn
