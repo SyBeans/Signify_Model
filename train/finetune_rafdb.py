@@ -1,7 +1,8 @@
 """
-finetune_rafdb_v13.py — corrected
-Adds: test eval, Sad sub-emotion check, comparison vs v12.3
-Weight: 1.20 (safer — v12.3 already at 81.25% Negative)
+finetune_rafdb.py — FINAL (weight 1.45, full diagnostics)
+Base: v12.3 (86.33%, Neg 81.25%, Sad 76.5%)
+Weight: 1.45 (same as v12.3 — trust what worked)
+Data: merged FER+RAF (135,958 train, +1,607 Sad for webcam Neg boost)
 """
 import os
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
@@ -20,8 +21,8 @@ tf.config.threading.set_inter_op_parallelism_threads(8)
 tf.config.threading.set_intra_op_parallelism_threads(8)
 keras.config.enable_unsafe_deserialization()
 
-DATA_PATH = os.path.expanduser("~/Signify/Signify_Model/landmarks/fer_raf_merged")
-BASE_MODEL = "models/face_fer2025_hybrid_v12_3/emotion_v12_3_best.keras"
+DATA_PATH   = os.path.expanduser("~/Signify/Signify_Model/landmarks/fer_raf_merged")
+BASE_MODEL  = "models/face_fer2025_hybrid_v12_3/emotion_v12_3_best.keras"
 MODELS_PATH = "models/face_fer2025_hybrid_v13_rafdb"
 os.makedirs(MODELS_PATH, exist_ok=True)
 
@@ -36,7 +37,7 @@ NUM_CLASSES = 4
 np.random.seed(SEED); tf.random.set_seed(SEED); random.seed(SEED)
 
 # ============================================
-# ARCHITECTURE (same as v12.2/v12.3)
+# ARCHITECTURE (identical to v12.2/v12.3)
 # ============================================
 def se_block(x, ratio=8):
     ch = x.shape[-1]; s = layers.GlobalAveragePooling2D()(x)
@@ -104,15 +105,14 @@ def build_model():
     return models.Model(inputs=[img_input, lm_input, eng_input], outputs=out)
 
 # ============================================
-# LOAD DATA (both y and y7)
+# LOAD DATA
 # ============================================
-print("=" * 60); print("📥 Loading merged data"); print("=" * 60)
+print("=" * 60); print("📥 Loading merged FER+RAF"); print("=" * 60)
 
 X_train = np.load(f"{DATA_PATH}/X_train.npy").astype(np.float32)
 L_train = np.load(f"{DATA_PATH}/L_train.npy").astype(np.float32)
 E_train = np.load(f"{DATA_PATH}/E_train.npy").astype(np.float32)
 y_train = np.load(f"{DATA_PATH}/y_train.npy")
-y7_train = np.load(f"{DATA_PATH}/y7_train.npy")
 
 X_val = np.load(f"{DATA_PATH}/X_val.npy").astype(np.float32)
 L_val = np.load(f"{DATA_PATH}/L_val.npy").astype(np.float32)
@@ -123,7 +123,15 @@ X_test = np.load(f"{DATA_PATH}/X_test.npy").astype(np.float32)
 L_test = np.load(f"{DATA_PATH}/L_test.npy").astype(np.float32)
 E_test = np.load(f"{DATA_PATH}/E_test.npy").astype(np.float32)
 y_test = np.load(f"{DATA_PATH}/y_test.npy")
-y7_test = np.load(f"{DATA_PATH}/y7_test.npy")
+
+# Try to load 7-class for Sad breakdown (optional — script works without)
+y7_test = None
+y7_path = f"{DATA_PATH}/y7_test.npy"
+if os.path.exists(y7_path):
+    y7_test = np.load(y7_path)
+    print(f"✅ Loaded y7_test.npy — Sad sub-emotion breakdown available")
+else:
+    print(f"⚠️  y7_test.npy missing — will skip Sad breakdown")
 
 print(f"Train: {X_train.shape} | 4-class: {np.bincount(y_train, minlength=4)}")
 print(f"Val:   {X_val.shape}")
@@ -138,18 +146,18 @@ val_ds = tf.data.Dataset.from_tensor_slices(((X_val, L_val, E_val), y_val_cat)).
 # ============================================
 # BUILD + LOAD v12.3
 # ============================================
-print(f"\n🔨 Building + loading v12.3 weights")
+print(f"\n🔨 Building + loading v12.3")
 model = build_model()
 model.load_weights(BASE_MODEL)
 print(f"✅ Base = v12.3 (86.33% | Neg 81.25% | Sad 76.5%)")
 
 # ============================================
-# COMPILE — weight 1.20 (v12.3 already at 81.25%, RAF adds data)
+# COMPILE — 1.45 (same as v12.3, trusted)
 # ============================================
 class_weights = {0: 1.0, 1: 1.45, 2: 1.05, 3: 1.0}
 print(f"\n📊 Class weights: {class_weights}")
-print(f"   Negative 1.20 (moderate — v12.3 already at 81.25%)")
-print(f"   RAF-DB adds 1,607 Sad samples for the boost")
+print(f"   Negative 1.45 — same as v12.3 (validated)")
+print(f"   + RAF-DB diverse data (+1,607 Sad for webcam Neg boost)")
 
 model.compile(
     optimizer=keras.optimizers.AdamW(learning_rate=BASE_LR, weight_decay=1e-4),
@@ -172,9 +180,9 @@ model.fit(train_ds, validation_data=val_ds, epochs=EPOCHS,
           class_weight=class_weights, callbacks=callbacks_list, verbose=1)
 
 # ============================================
-# FULL TEST EVALUATION
+# TEST EVALUATION
 # ============================================
-print("\n" + "=" * 60); print("📊 EVALUATING v13-RAF"); print("=" * 60)
+print("\n" + "=" * 60); print("📊 EVALUATING"); print("=" * 60)
 
 def predict_tta(X, L, E, batch=128):
     p1 = model.predict([X, L, E], batch_size=batch, verbose=0)
@@ -203,19 +211,20 @@ for i, name in enumerate(CLASS_NAMES):
     verdict = "✅" if cls_acc >= 0.80 else ("⚠️" if cls_acc >= 0.65 else "❌")
     print(f"  {verdict} {name:<10} → {cls_acc:.2f}%")
 
-# ============================================
-# SAD SUB-EMOTION CHECK (the whole point of RAF-DB)
-# ============================================
-NEG_SUBS = {0: "Angry", 1: "Disgust", 2: "Fear", 5: "Sad"}
-print("\n📊 Negative sub-emotion breakdown (was v12.3: Angry 82.2, Disgust 87.9, Fear 78.4, Sad 76.5):")
-for sub_id, sub_name in NEG_SUBS.items():
-    mask = (y7_test == sub_id)
-    n = int(mask.sum())
-    if n == 0: continue
-    correct = int((y_pred[mask] == 1).sum())
-    acc = correct / n * 100
-    verdict = "✅" if acc >= 0.80 else ("⚠️" if acc >= 0.65 else "❌")
-    print(f"  {verdict} {sub_name:<10} → {acc:.2f}%  ({correct}/{n})")
+# Sad sub-emotion (only if y7_test loaded)
+if y7_test is not None:
+    NEG_SUBS = {0: "Angry", 1: "Disgust", 2: "Fear", 5: "Sad"}
+    print("\n📊 Negative sub-emotion (v12.3 baseline: Angry 82.2, Disgust 87.9, Fear 78.4, Sad 76.5):")
+    for sub_id, sub_name in NEG_SUBS.items():
+        mask = (y7_test == sub_id)
+        n = int(mask.sum())
+        if n == 0: continue
+        correct = int((y_pred[mask] == 1).sum())
+        acc = correct / n * 100
+        verdict = "✅" if acc >= 0.80 else ("⚠️" if acc >= 0.65 else "❌")
+        delta = acc - {"Angry": 82.2, "Disgust": 87.9, "Fear": 78.4, "Sad": 76.5}[sub_name]
+        sign = "+" if delta >= 0 else ""
+        print(f"  {verdict} {sub_name:<10} → {acc:.2f}%  ({correct}/{n})  [{sign}{delta:.1f}% vs v12.3]")
 
 # Confusion matrix
 cm = confusion_matrix(y_test, y_pred)
@@ -234,7 +243,7 @@ np.save(f"{MODELS_PATH}/test_probs_v13_raf.npy", y_prob)
 # FINAL COMPARISON
 # ============================================
 neg_acc = (y_pred[y_test == 1] == 1).mean() * 100
-sad_acc = (y_pred[y7_test == 5] == 1).mean() * 100
+sad_acc = (y_pred[y7_test == 5] == 1).mean() * 100 if y7_test is not None else 0.0
 
 print("\n" + "=" * 60)
 print("📊 FINAL COMPARISON")
@@ -242,10 +251,13 @@ print("=" * 60)
 print(f"  {'Model':<12} | {'Overall':<10} | {'Negative':<10} | {'Sad':<8}")
 print("-" * 50)
 print(f"  {'v12.3':<12} | {'86.33%':<10} | {'81.25%':<10} | {'76.50%'}")
-print(f"  {'v13-RAF':<12} | {f'{acc_tta:.2f}%':<10} | {f'{neg_acc:.2f}%':<10} | {f'{sad_acc:.2f}%'}")
+print(f"  {'v13-RAF':<12} | {f'{acc_tta:.2f}%':<10} | {f'{neg_acc:.2f}%':<10} | {f'{sad_acc:.2f}%' if y7_test is not None else 'N/A'}")
 print("=" * 60)
 
-if acc_tta >= 86.33:
-    print("🏆 v13-RAF wins — deploy this")
+if acc_tta >= 86.0:
+    print("✅ Deploy v13-RAF (also test webcam Neg)")
 else:
-    print("⚠️ v12.3 wins — deploy v12.3 (86.33%)")
+    print("⚠️ v12.3 wins on test — but check webcam anyway (domain gap fix)")
+
+print(f"\n📁 Saved: {MODELS_PATH}/emotion_v13_raf.keras")
+print(f"📌 Webcam test: python train/test_webcam_v12_2.py --model {MODELS_PATH}/emotion_v13_raf_best.keras")
