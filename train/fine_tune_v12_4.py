@@ -18,9 +18,15 @@ Optional: real phone data (Signify_Team_Capture) in PHONE_PATH:
      (0 Angry, 1 Disgust, 2 Fear, 3 Happy, 4 Neutral, 5 Sad, 6 Surprise)
    15% is held out and reported separately. The rest is oversampled PHONE_REPEAT x.
 
-Saves to models/face_fer2025_hybrid_v12_4/   (v12.2 and v12.3 untouched)
+Saves to models/face_fer2025_hybrid_v12_4b/  (v12.2, v12.3 and the first v12.4 run untouched)
+
+Safe to interrupt: best.weights.h5 is rewritten whenever val improves.
+Check epoch 1: val_acc4 should stay near 0.85-0.86. If it drops below ~0.84, the augmentation
+is still too strong - stop and lower the AUG_* / JITTER_* constants.
 
 Usage:  python fine_tune_v12_4.py
+        python fine_tune_v12_4.py --resume   # continue from best.weights.h5 after an interruption
+                                              # (lower LR, fewer epochs; old best is kept as best_prev.weights.h5)
 """
 import os
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
@@ -28,6 +34,8 @@ os.environ['OMP_NUM_THREADS'] = '8'
 os.environ['TF_NUM_INTRAOP_THREADS'] = '8'
 os.environ['TF_NUM_INTEROP_THREADS'] = '8'
 
+import sys
+import shutil
 import random
 import numpy as np
 import tensorflow as tf
@@ -42,7 +50,7 @@ keras.config.enable_unsafe_deserialization()
 DATA_PATH   = os.path.expanduser("~/Signify/Signify_Model/landmarks/fer2025_v13_balanced")
 PHONE_PATH  = os.path.expanduser("~/Signify/Signify_Model/landmarks/phone_capture")   # optional
 BASE_MODEL  = "models/face_fer2025_hybrid_v12_3/emotion_v12_3_best.keras"             # read-only
-MODELS_PATH = "models/face_fer2025_hybrid_v12_4"                                      # NEW folder
+MODELS_PATH = "models/face_fer2025_hybrid_v12_4b"                                     # NEW folder (v12_4 epoch-3 run kept)
 
 IMG_SIZE = 48
 NUM_LANDMARKS = 468
@@ -51,19 +59,29 @@ ENGINEERED_DIM = 26
 
 BATCH_SIZE = 256
 EPOCHS     = 15
-BASE_LR    = 1e-4
+BASE_LR    = 5e-5          # same as v12.3 (first v12.4 run used 1e-4 and epoch 1 fell from 86.5% to 81.9%)
 MIN_LR_FRAC = 0.1
 PATIENCE   = 5
 SEED       = 42
 
 LABEL_SMOOTH = 0.05
 AUX7_WEIGHT  = 0.5                       # weight of the 7-class loss next to the 4-class loss
-CLASS_W4     = np.array([1.0, 1.3, 1.05, 1.0], dtype=np.float32)   # Positive, Negative, Surprise, Neutral
+CLASS_W4     = np.array([1.0, 1.45, 1.05, 1.0], dtype=np.float32)  # Positive, Negative, Surprise, Neutral (1.45 = v12.3's known-good value)
+RESUME_LR     = 2.5e-5                    # used with --resume
+RESUME_EPOCHS = 8                        # used with --resume
 PHONE_REPEAT = 5
 PHONE_HOLDOUT = 0.15
 
-JITTER_MIN, JITTER_MAX = 0.001, 0.008    # landmark noise std (image-normalised units)
-MAX_ROT = 0.10                           # radians
+# --- augmentation strength (MILD: first v12.4 run used 0.5 / 24 / 0.5 / 0.03 / 0.001-0.008
+#     and cost ~8 points of Negative on clean FER) ---
+AUG_DEG_PROB  = 0.25                     # chance of low-res down/up-scale
+AUG_DEG_MIN   = 32                       # smallest intermediate size (48 = no degradation)
+AUG_NOISE_PROB = 0.25                    # chance of pixel noise
+AUG_NOISE_MAX = 0.02                     # max pixel-noise std
+AUG_BRIGHT    = 0.10
+AUG_CONTRAST  = (0.9, 1.1)
+JITTER_MIN, JITTER_MAX = 0.0003, 0.003   # landmark noise std (image-normalised units)
+MAX_ROT = 0.08                           # radians
 
 CLASSES7    = ["Angry", "Disgust", "Fear", "Happy", "Neutral", "Sad", "Surprise"]
 CLASS_NAMES = ["Positive", "Negative", "Surprise", "Neutral"]
@@ -313,15 +331,15 @@ def augment(inputs, y, w):
 
     # --- image ---
     img = tf.image.random_flip_left_right(img)          # as v12.2 (landmarks not flipped)
-    do_deg = tf.random.uniform([]) < 0.5
-    s = tf.random.uniform([], 24, IMG_SIZE, dtype=tf.int32)
+    do_deg = tf.random.uniform([]) < AUG_DEG_PROB
+    s = tf.random.uniform([], AUG_DEG_MIN, IMG_SIZE, dtype=tf.int32)
     small = tf.image.resize(img, tf.stack([s, s]), method='bilinear', antialias=True)
     degraded = tf.image.resize(small, [IMG_SIZE, IMG_SIZE], method='bilinear')
     img = tf.where(do_deg, degraded, img)
-    noise_on = tf.cast(tf.random.uniform([]) < 0.5, tf.float32)
-    img = img + tf.random.normal(tf.shape(img), stddev=tf.random.uniform([], 0.0, 0.03)) * noise_on
-    img = tf.image.random_brightness(img, 0.15)
-    img = tf.image.random_contrast(img, 0.8, 1.2)
+    noise_on = tf.cast(tf.random.uniform([]) < AUG_NOISE_PROB, tf.float32)
+    img = img + tf.random.normal(tf.shape(img), stddev=tf.random.uniform([], 0.0, AUG_NOISE_MAX)) * noise_on
+    img = tf.image.random_brightness(img, AUG_BRIGHT)
+    img = tf.image.random_contrast(img, AUG_CONTRAST[0], AUG_CONTRAST[1])
     img = tf.image.resize_with_crop_or_pad(img, IMG_SIZE + 4, IMG_SIZE + 4)
     img = tf.image.random_crop(img, size=[IMG_SIZE, IMG_SIZE, 1])
     img = tf.clip_by_value(img, 0.0, 1.0)
@@ -405,9 +423,21 @@ if __name__ == "__main__":
         raise SystemExit("BASE_MODEL is inside MODELS_PATH — aborting.")
     print(f"  base (read-only): {BASE_MODEL}\n  output          : {MODELS_PATH}/")
 
+    RESUME = "--resume" in sys.argv
+    best_path = f"{MODELS_PATH}/best.weights.h5"
+    if RESUME:
+        EPOCHS = RESUME_EPOCHS
+        BASE_LR = RESUME_LR
+
     # --- model first (keeps layer auto-names identical to v12.3) ---
     print("\nBuilding model + loading v12.3 weights")
-    train_model, deploy_model = build_all(load_base=True)
+    train_model, deploy_model = build_all(load_base=not RESUME)
+    if RESUME:
+        if not os.path.exists(best_path):
+            raise SystemExit(f"--resume needs {best_path}")
+        shutil.copy(best_path, best_path.replace(".weights.h5", "_prev.weights.h5"))
+        train_model.load_weights(best_path)
+        print(f"RESUMED from {best_path}  (backup: best_prev.weights.h5) | lr={BASE_LR}, epochs={EPOCHS}")
 
     # --- data ---
     print("\nLoading v13 data")
@@ -457,9 +487,9 @@ if __name__ == "__main__":
     n_chk = 4000
     p = deploy_model.predict([X_val[:n_chk], L_val[:n_chk], E_val[:n_chk]], batch_size=256, verbose=0)
     warm = (np.argmax(p, 1) == GROUP_MAP[y_val[:n_chk]]).mean()
-    print(f"\nWarm-start val acc (first {n_chk}): {warm * 100:.2f}%  (v12.3 was ~85.7%)")
+    print(f"\nStart val acc (first {n_chk}): {warm * 100:.2f}%  (fresh run: should be ~v12.3's 85-86%)")
     if warm < 0.80:
-        raise SystemExit("Warm start did not reproduce v12.3 — weights failed to load correctly.")
+        raise SystemExit("Start accuracy too low — weights failed to load correctly.")
 
     # --- compile ---
     steps_per_epoch = len(X_train) // BATCH_SIZE
@@ -470,7 +500,6 @@ if __name__ == "__main__":
         metrics=[acc4],
     )
 
-    best_path = f"{MODELS_PATH}/best.weights.h5"
     cbs = [
         callbacks.ModelCheckpoint(best_path, monitor='val_acc4', mode='max',
                                   save_best_only=True, save_weights_only=True, verbose=1),
