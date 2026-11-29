@@ -21,6 +21,14 @@ Load strategy:
   Rebuild architecture from code + load_weights() — because Keras 3 cannot
   deserialize the Lambda layers (lm_center, lm_maxd, lm_norm) in a fresh scope.
 
+Aspect-ratio fix:
+  MediaPipe landmarks are normalised by frame width (x) and height (y) separately.
+  Training faces came from SQUARE 75x75 images, so x and y shared one scale. A 640x480
+  webcam frame stretches y by 4/3 relative to that. Landmarks and the crop box are now
+  built in an isotropic space (y scaled by h/w), so the face has the same shape the model
+  was trained on. Use --no-aspect-fix to see the old behaviour. Press 's' to save the
+  48x48 crop (webcam_crop.png) and compare it with a training image.
+
 Usage:
   python test_webcam_v12_3.py
   python test_webcam_v12_3.py --model models/face_fer2025_hybrid_v12_3/emotion_v12_3_best.keras
@@ -46,6 +54,8 @@ parser.add_argument("--model", default="models/face_fer2025_hybrid_v12_3/emotion
                     help="Path to v12.3 .keras model")
 parser.add_argument("--no-flip", action="store_true",
                     help="Don't mirror the webcam (matches training extraction more exactly)")
+parser.add_argument("--no-aspect-fix", action="store_true",
+                    help="Disable the aspect-ratio fix (old behaviour, for comparison)")
 args = parser.parse_args()
 
 # ============================================
@@ -231,6 +241,7 @@ if args.no_flip:
     print(f"   Frame flip: DISABLED (raw webcam)")
 else:
     print(f"   Frame flip: ENABLED (mirror view)")
+print(f"   Aspect fix: {'DISABLED (old behaviour)' if args.no_aspect_fix else 'ENABLED (isotropic landmarks + square crop)'}")
 print("=" * 60)
 
 # ============================================
@@ -252,6 +263,7 @@ cap = cv2.VideoCapture(0)
 cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
 cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
 
+last_crop = None
 prediction_buffer = deque(maxlen=SMOOTHING_LEN)
 current_class = "Waiting..."
 confidence = 0.0
@@ -261,23 +273,31 @@ all_probs = np.zeros(4)
 # EXTRACTION (matches training crop)
 # ============================================
 def extract_all(image_bgr, results):
-    """Return (img_in, lm_in, eng_in, bbox) or (None, None, None, None)."""
+    """Return (img_in, lm_in, eng_in, bbox) or (None, None, None, None).
+    Landmarks and crop box are computed in an isotropic space (units of frame width),
+    matching the square training images."""
     if not results.multi_face_landmarks:
         return None, None, None, None
 
     h, w = image_bgr.shape[:2]
     lm = results.multi_face_landmarks[0]
-    xs = [p.x for p in lm.landmark]
-    ys = [p.y for p in lm.landmark]
-    x_min, x_max = min(xs), max(xs)
-    y_min, y_max = min(ys), max(ys)
+
+    if args.no_aspect_fix:
+        aspect, y_px = 1.0, float(h)          # old behaviour
+    else:
+        aspect, y_px = h / float(w), float(w)  # y in units of frame width
+
+    xs = np.array([p.x for p in lm.landmark], dtype=np.float32)
+    ys = np.array([p.y for p in lm.landmark], dtype=np.float32) * aspect
+    x_min, x_max = float(xs.min()), float(xs.max())
+    y_min, y_max = float(ys.min()), float(ys.max())
     cx, cy = (x_min + x_max) / 2, (y_min + y_max) / 2
     size = max(x_max - x_min, y_max - y_min) * 1.55
 
-    y0 = max(0.0, cy - size * 0.65); y1 = min(1.0, cy + size * 0.35)
+    y0 = max(0.0, cy - size * 0.65); y1 = min(aspect, cy + size * 0.35)
     x0 = max(0.0, cx - size * 0.50); x1 = min(1.0, cx + size * 0.50)
-    px1, py1 = int(x0 * w), int(y0 * h)
-    px2, py2 = int(x1 * w), int(y1 * h)
+    px1, px2 = int(x0 * w), int(x1 * w)
+    py1, py2 = int(y0 * y_px), int(y1 * y_px)
     if px2 <= px1 or py2 <= py1:
         return None, None, None, None
 
@@ -289,7 +309,7 @@ def extract_all(image_bgr, results):
     gray = cv2.resize(gray, (IMG_SIZE, IMG_SIZE), interpolation=cv2.INTER_AREA)
     img_in = (gray.astype(np.float32) / 255.0).reshape(1, IMG_SIZE, IMG_SIZE, 1)
 
-    coords = np.array([[p.x, p.y] for p in lm.landmark], dtype=np.float32)
+    coords = np.stack([xs, ys], axis=1).astype(np.float32)
     lm_vec = coords.flatten()
     lm_in = lm_vec.reshape(1, RAW_LANDMARK_DIM)
 
@@ -304,7 +324,7 @@ def predict_single(img_in, lm_in, eng_in):
 # ============================================
 # LOOP
 # ============================================
-print("🎥 Webcam started. Press 'Q' to quit.")
+print("🎥 Webcam started. Press 'S' to save the 48x48 crop, 'Q' to quit.")
 
 while True:
     ret, frame = cap.read()
@@ -330,6 +350,7 @@ while True:
     img_in, lm_in, eng_in, bbox = extract_all(frame, results)
 
     if img_in is not None:
+        last_crop = img_in[0, :, :, 0]
         probs = predict_single(img_in, lm_in, eng_in)
         all_probs = probs
 
@@ -374,8 +395,14 @@ while True:
                     cv2.FONT_HERSHEY_SIMPLEX, 1.1, (0, 0, 255), 3)
 
     cv2.imshow("Signify - v12.3 Emotion Test (3-input)", frame)
-    if cv2.waitKey(1) & 0xFF == ord('q'):
+    key = cv2.waitKey(1) & 0xFF
+    if key == ord('q'):
         break
+    if key == ord('s') and last_crop is not None:
+        out = cv2.resize((last_crop * 255).astype(np.uint8), (240, 240),
+                         interpolation=cv2.INTER_NEAREST)
+        cv2.imwrite("webcam_crop.png", out)
+        print("Saved webcam_crop.png (the exact 48x48 model input, enlarged)")
 
 cap.release()
 cv2.destroyAllWindows()
