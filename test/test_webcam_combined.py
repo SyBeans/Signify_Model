@@ -38,7 +38,10 @@ keras.config.enable_unsafe_deserialization()
 # ARGUMENTS
 # ============================================
 parser = argparse.ArgumentParser()
-parser.add_argument("--sign-model", default="models/hand_v5/sign_model_v5.h5")
+parser.add_argument("--sign-model", default="models/hand_v5/sign_model_v5.tflite",
+                    help="sign_model_v5.tflite (fast, same as the phone) or sign_model_v5.h5 (Keras)")
+parser.add_argument("--sign-threads", type=int, default=4,
+                    help="CPU threads for the TFLite sign model (phone uses 4)")
 parser.add_argument("--sign-labels", default="models/hand_v5/labels_v5.json",
                     help="labels_v5.json (106 names, REST last). Falls back to labels.csv + REST.")
 parser.add_argument("--labels-csv", default="datasets/FSL/labels.csv")
@@ -258,8 +261,34 @@ def engineered_features_numpy(L_936):
 print("=" * 60)
 print("Loading Sign Model (v5)...")
 if not os.path.exists(args.sign_model):
-    raise FileNotFoundError(f"Sign model not found: {args.sign_model}")
-sign_model = keras.models.load_model(args.sign_model, compile=False)
+    alt = args.sign_model.rsplit(".", 1)[0] + (".h5" if args.sign_model.endswith(".tflite") else ".tflite")
+    if os.path.exists(alt):
+        print(f"   {args.sign_model} not found, using {alt}")
+        args.sign_model = alt
+    else:
+        raise FileNotFoundError(f"Sign model not found: {args.sign_model}")
+
+if args.sign_model.endswith(".tflite"):
+    _interp = tf.lite.Interpreter(model_path=args.sign_model, num_threads=args.sign_threads)
+    _interp.allocate_tensors()
+    _in = _interp.get_input_details()[0]
+    _out = _interp.get_output_details()[0]
+    n_out = int(_out['shape'][-1])
+
+    def sign_predict(x):
+        """x: (30, 252) float32 -> probabilities (n_classes,)"""
+        _interp.set_tensor(_in['index'], x.reshape(1, NUM_FRAMES, -1).astype(np.float32))
+        _interp.invoke()
+        return _interp.get_tensor(_out['index'])[0]
+    sign_backend = f"TFLite ({args.sign_threads} threads)"
+else:
+    _keras_sign = keras.models.load_model(args.sign_model, compile=False)
+    n_out = int(_keras_sign.output_shape[-1])
+
+    def sign_predict(x):
+        return _keras_sign(x.reshape(1, NUM_FRAMES, -1).astype(np.float32), training=False).numpy()[0]
+    sign_backend = "Keras"
+print(f"   Sign backend: {sign_backend}")
 
 if os.path.exists(args.sign_labels):
     with open(args.sign_labels, encoding="utf-8") as f:
@@ -269,7 +298,6 @@ else:
     label_names = pd.read_csv(args.labels_csv)['label'].tolist()
     if "REST" not in label_names:
         label_names.append("REST")
-n_out = int(sign_model.output_shape[-1])
 assert len(label_names) == n_out, (
     f"Label count ({len(label_names)}) != model outputs ({n_out}). "
     f"Use labels_v5.json from the same training run.")
@@ -514,6 +542,7 @@ last_commit_info = ""
 rest_blocked_count = 0
 rest_status = ""
 rest_confidence = 0.0
+sign_ms = 0.0
 REST_ID = label_names.index("REST")
 
 emotion_buffer = deque(maxlen=EMOTION_SMOOTHING_LEN)
@@ -586,8 +615,9 @@ while True:
     # ── SIGN INFERENCE ──
     sign_data = streamer.update(cached_valid_hands)
     if sign_data is not None:
-        input_data = np.array([sign_data], dtype=np.float32)
-        prediction = sign_model(input_data, training=False).numpy()[0]
+        t_sign = time.time()
+        prediction = sign_predict(np.asarray(sign_data, dtype=np.float32))
+        sign_ms = (time.time() - t_sign) * 1000.0
         predicted_class = int(np.argmax(prediction))
         conf = float(prediction[predicted_class] * 100)
 
@@ -683,7 +713,7 @@ while True:
 
     cv2.putText(frame, f"SIGN: {current_display}", (15, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.65, display_color, 2)
     cv2.putText(frame, f"Conf: {sign_conf:.0f}%  {status_text}", (15, 55), cv2.FONT_HERSHEY_SIMPLEX, 0.5, status_color, 1)
-    cv2.putText(frame, f"Buf: {len(streamer.frames_buffer)}  Votes: {len(vote_buffer)}/{VOTE_WINDOW}  REST: {rest_confidence:.0f}%  Hands: {len(cached_valid_hands)}", (15, 80), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (200, 200, 200), 1)
+    cv2.putText(frame, f"Buf: {len(streamer.frames_buffer)}  Votes: {len(vote_buffer)}/{VOTE_WINDOW}  REST: {rest_confidence:.0f}%  Sign: {sign_ms:.0f}ms  Hands: {len(cached_valid_hands)}", (15, 80), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (200, 200, 200), 1)
 
     if rest_status:
         cv2.putText(frame, rest_status, (15, 100), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (0, 165, 255), 1)
