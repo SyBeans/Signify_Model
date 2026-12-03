@@ -19,6 +19,7 @@ os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
 import argparse
 import json
 import math
+import time
 import numpy as np
 import tensorflow as tf
 import keras
@@ -152,7 +153,23 @@ model.compile(
 )
 print(f"params: {model.count_params():,}")
 
+class EpochLine(callbacks.Callback):
+    """One short line per epoch, with the learning rate (no progress bar, no line wrapping)."""
+
+    def on_epoch_begin(self, epoch, logs=None):
+        self.t0 = time.time()
+
+    def on_epoch_end(self, epoch, logs=None):
+        logs = logs or {}
+        lr = float(keras.ops.convert_to_numpy(self.model.optimizer.learning_rate))
+        print(f"Epoch {epoch + 1:3d}/{self.params['epochs']} | lr {lr:.2e} | "
+              f"train acc {logs.get('accuracy', 0):.4f} loss {logs.get('loss', 0):.4f} | "
+              f"val acc {logs.get('val_accuracy', 0):.4f} loss {logs.get('val_loss', 0):.4f} | "
+              f"{time.time() - self.t0:.0f}s", flush=True)
+
+
 cbs = [
+    EpochLine(),
     callbacks.EarlyStopping(monitor="val_accuracy", mode="max", patience=35,
                             restore_best_weights=True, verbose=1),
     callbacks.ReduceLROnPlateau(monitor="val_loss", factor=0.5, patience=10,
@@ -168,7 +185,7 @@ print("\n" + "=" * 60)
 print(f"TRAINING {args.variant}")
 print("=" * 60)
 model.fit(train_seq, validation_data=(X_val, y_val), epochs=args.epochs,
-          callbacks=cbs, verbose=2)
+          callbacks=cbs, verbose=0)
 
 # ============================================
 # EVALUATE + SAVE
