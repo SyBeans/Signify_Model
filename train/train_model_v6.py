@@ -38,15 +38,21 @@ DATA_PATH = f"{BASE}/landmarks/merged"
 LABELS_JSON = f"{BASE}/models/hand_v5/labels_v5.json"
 OUT_ROOT = f"{BASE}/models/hand_v6"
 
+# Same recipe as train_model_v5.py (batch, LR, epochs, patience, LR schedule, class weights).
+# v5 trained on a 4x augmented copy of the data, so one v5 epoch = 4x the steps of one pass.
+# PASSES_PER_EPOCH = 4 gives v6 the same number of steps per epoch (each pass is a fresh
+# random augmentation), so the patience / LR-schedule numbers mean the same as in v5.
 BATCH_SIZE = 32
-EPOCHS = 250
+EPOCHS = 200
 LEARNING_RATE = 1e-3
-VAL_FRACTION = 0.12
+PASSES_PER_EPOCH = 4
+VAL_FRACTION = 0.15
 SEED = 42
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--variant", default="v6a", choices=list(VARIANTS))
 ap.add_argument("--epochs", type=int, default=EPOCHS)
+ap.add_argument("--passes", type=int, default=PASSES_PER_EPOCH, help="augmented passes per epoch")
 args = ap.parse_args()
 cfg = VARIANTS[args.variant]
 OUT = f"{OUT_ROOT}/{args.variant}"
@@ -105,28 +111,35 @@ print(f"class weights: {cw.min():.2f} - {cw.max():.2f}")
 
 
 class Batches(keras.utils.PyDataset):
-    def __init__(self, X, y, augment, seed, **kw):
+    """One epoch = `passes` passes over the data; every pass is shuffled and freshly augmented."""
+
+    def __init__(self, X, y, augment, seed, passes, **kw):
         super().__init__(**kw)
-        self.X, self.y, self.augment = X, y, augment
+        self.X, self.y, self.augment, self.passes = X, y, augment, passes
         self.rng = np.random.default_rng(seed)
-        self.order = np.arange(len(X))
-        self.rng.shuffle(self.order)
+        self.nb = math.ceil(len(X) / BATCH_SIZE)
+        self._reshuffle()
+
+    def _reshuffle(self):
+        self.orders = [self.rng.permutation(len(self.X)) for _ in range(self.passes)]
 
     def __len__(self):
-        return math.ceil(len(self.X) / BATCH_SIZE)
+        return self.nb * self.passes
 
     def __getitem__(self, i):
-        ids = self.order[i * BATCH_SIZE:(i + 1) * BATCH_SIZE]
+        p, b = divmod(i, self.nb)
+        ids = self.orders[p][b * BATCH_SIZE:(b + 1) * BATCH_SIZE]
         xb, yb = self.X[ids], self.y[ids]
         if self.augment:
             xb = augment_batch(xb, self.rng)
         return xb, yb, cw[yb]
 
     def on_epoch_end(self):
-        self.rng.shuffle(self.order)
+        self._reshuffle()
 
 
-train_seq = Batches(X_tr, y_tr, augment=cfg["augment"], seed=SEED)
+train_seq = Batches(X_tr, y_tr, augment=cfg["augment"], seed=SEED, passes=args.passes)
+print(f"steps per epoch: {len(train_seq)}  ({args.passes} augmented passes, like v5's 4x data)")
 
 # ============================================
 # MODEL
@@ -140,10 +153,10 @@ model.compile(
 print(f"params: {model.count_params():,}")
 
 cbs = [
-    callbacks.EarlyStopping(monitor="val_accuracy", mode="max", patience=30,
+    callbacks.EarlyStopping(monitor="val_accuracy", mode="max", patience=35,
                             restore_best_weights=True, verbose=1),
-    callbacks.ReduceLROnPlateau(monitor="val_loss", factor=0.5, patience=8,
-                                min_lr=1e-6, verbose=1),
+    callbacks.ReduceLROnPlateau(monitor="val_loss", factor=0.5, patience=10,
+                                min_lr=1e-7, verbose=1),
     callbacks.ModelCheckpoint(f"{OUT}/best.weights.h5", monitor="val_accuracy", mode="max",
                               save_best_only=True, save_weights_only=True, verbose=0),
 ]
