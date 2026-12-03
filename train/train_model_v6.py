@@ -158,7 +158,7 @@ cbs = [
     callbacks.ReduceLROnPlateau(monitor="val_loss", factor=0.5, patience=10,
                                 min_lr=1e-7, verbose=1),
     callbacks.ModelCheckpoint(f"{OUT}/best.weights.h5", monitor="val_accuracy", mode="max",
-                              save_best_only=True, save_weights_only=True, verbose=0),
+                              save_best_only=True, save_weights_only=True, verbose=1),
 ]
 
 # ============================================
