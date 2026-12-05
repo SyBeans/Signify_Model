@@ -1,0 +1,45 @@
+nohup: ignoring input
+2026-12-05 09:24:59.044867: E external/local_xla/xla/stream_executor/cuda/cuda_fft.cc:479] Unable to register cuFFT factory: Attempting to register factory for plugin cuFFT when one has already been registered
+2026-12-05 09:24:59.070995: E external/local_xla/xla/stream_executor/cuda/cuda_dnn.cc:10575] Unable to register cuDNN factory: Attempting to register factory for plugin cuDNN when one has already been registered
+2026-12-05 09:24:59.071074: E external/local_xla/xla/stream_executor/cuda/cuda_blas.cc:1442] Unable to register cuBLAS factory: Attempting to register factory for plugin cuBLAS when one has already been registered
+============================================================
+QUANTIZE v12.4 (no retraining)
+============================================================
+  v12.4 weights loaded from best.weights.h5
+  FER test 16000 faces, degraded test 4000 faces
+  Keras float32: FER test 85.99%
+
+--- float32 (reference): converting and testing ---
+WARNING:absl:Please consider providing the trackable_obj argument in the from_concrete_functions. Providing without the trackable_obj argument is deprecated and it will use the deprecated conversion path.
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+W0000 00:00:1796433945.558770   96496 tf_tfl_flatbuffer_helpers.cc:390] Ignored output_format.
+W0000 00:00:1796433945.558821   96496 tf_tfl_flatbuffer_helpers.cc:393] Ignored drop_control_dependency.
+INFO: Created TensorFlow Lite XNNPACK delegate for CPU.
+  input order: ['image', 'landmarks', 'engineered']
+
+--- fp16 weights: converting and testing ---
+WARNING:absl:Please consider providing the trackable_obj argument in the from_concrete_functions. Providing without the trackable_obj argument is deprecated and it will use the deprecated conversion path.
+W0000 00:00:1796434102.404560   96496 tf_tfl_flatbuffer_helpers.cc:390] Ignored output_format.
+W0000 00:00:1796434102.404626   96496 tf_tfl_flatbuffer_helpers.cc:393] Ignored drop_control_dependency.
+  input order: ['image', 'landmarks', 'engineered']
+
+--- int8 weights: converting and testing ---
+WARNING:absl:Please consider providing the trackable_obj argument in the from_concrete_functions. Providing without the trackable_obj argument is deprecated and it will use the deprecated conversion path.
+W0000 00:00:1796434263.620026   96496 tf_tfl_flatbuffer_helpers.cc:390] Ignored output_format.
+W0000 00:00:1796434263.620069   96496 tf_tfl_flatbuffer_helpers.cc:393] Ignored drop_control_dependency.
+  input order: ['image', 'landmarks', 'engineered']
+
+============================================================
+COMPARISON  (single pass, same test faces)
+============================================================
+                        size MB  ms (PC)      FER  Negative  degraded  = float32
+  float32 (reference)     11.91     7.52   85.99%    81.17%    67.70%     100.0%
+  fp16 weights             5.98     8.23   85.99%    81.20%    67.65%     100.0%
+  int8 weights             3.03    11.02   85.78%    81.23%    66.97%      98.4%
+
+  fp16 weights   FER +0.00 pts, Negative +0.03 pts, degraded -0.05 pts  -> WITHIN 1 point   (50% of the size)
+                 saved: /home/syy/Signify/Signify_Model/convert/output/emotion_model_v12_4_fp16.tflite
+  int8 weights   FER -0.21 pts, Negative +0.05 pts, degraded -0.73 pts  -> WITHIN 1 point   (25% of the size)
+                 saved: /home/syy/Signify/Signify_Model/convert/output/emotion_model_v12_4_dynint8.tflite
+
+Note: 'ms (PC)' is desktop speed. int8/fp16 can be faster, equal or slower on your phone - test there.
