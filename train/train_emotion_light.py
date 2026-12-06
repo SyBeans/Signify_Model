@@ -31,10 +31,15 @@ Long runs: it is safe to stop (Ctrl+C / reboot) and continue:
 Stopped early and want the result from the best weights so far:
     python train_emotion_light.py --variant mid --export-only
 
+Smaller files (fp16 = half size, int8 = quarter size) from the finished model, no retraining:
+    python train_emotion_light.py --variant big --export-only --quantize
+
 Output (your v12.2 / v12.3 / v12.4 files are never touched):
     models/face_emotion_light_<variant>/{best.weights.h5, last.weights.h5, state.json,
                                          emotion_light_<variant>.keras, results.json}
     convert/output/emotion_model_light_<variant>.tflite
+    convert/output/emotion_model_light_<variant>_fp16.tflite      (with --quantize)
+    convert/output/emotion_model_light_<variant>_dynint8.tflite   (with --quantize)
 """
 import os
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
@@ -93,6 +98,8 @@ ap.add_argument("--drop-scale", type=float, default=1.0,
 ap.add_argument("--resume", action="store_true", help="continue an interrupted run")
 ap.add_argument("--export-only", action="store_true",
                 help="skip training: load best.weights.h5, compare with v12.4, export TFLite")
+ap.add_argument("--quantize", action="store_true",
+                help="after the normal export, also make fp16 and int8-weight TFLite files and compare them")
 args = ap.parse_args()
 cfg = VARIANTS[args.variant]
 
@@ -319,6 +326,42 @@ def tflite_run(blob, X, L, E, n, time_runs=100):
     return np.array(preds), (time.perf_counter() - t0) / time_runs * 1000
 
 
+def convert_quant(deploy, mode):
+    """mode: 'fp16' (16-bit weights) or 'dynint8' (8-bit weights, float math). Inputs/outputs stay float32."""
+    @tf.function
+    def serve(img, lm, eng):
+        return deploy([img, lm, eng], training=False)
+    concrete = serve.get_concrete_function(
+        tf.TensorSpec([1, IMG, IMG, 1], tf.float32, name='image'),
+        tf.TensorSpec([1, RAW], tf.float32, name='landmarks'),
+        tf.TensorSpec([1, ENG], tf.float32, name='engineered'))
+    frozen = convert_variables_to_constants_v2(concrete)
+    conv = tf.lite.TFLiteConverter.from_concrete_functions([frozen])
+    conv.target_spec.supported_ops = [tf.lite.OpsSet.TFLITE_BUILTINS]
+    conv.optimizations = [tf.lite.Optimize.DEFAULT]
+    if mode == "fp16":
+        conv.target_spec.supported_types = [tf.float16]
+    return conv.convert()
+
+
+def tflite_predict_all(blob, X, L, E):
+    it = tf.lite.Interpreter(model_content=blob)
+    it.allocate_tensors()
+    ins = it.get_input_details()
+    try:
+        idx = [next(d['index'] for d in ins if k in d['name'].lower())
+               for k in ('image', 'landmark', 'engineered')]
+    except StopIteration:
+        idx = [d['index'] for d in ins]
+    out_idx = it.get_output_details()[0]['index']
+    preds = np.empty(len(X), dtype=np.int32)
+    for i in range(len(X)):
+        it.set_tensor(idx[0], X[i:i + 1]); it.set_tensor(idx[1], L[i:i + 1])
+        it.set_tensor(idx[2], E[i:i + 1]); it.invoke()
+        preds[i] = int(np.argmax(it.get_tensor(out_idx)[0]))
+    return preds
+
+
 def load_reference():
     """v12.4 as a REFERENCE for the comparison table only (never used for training)."""
     try:
@@ -467,3 +510,55 @@ else:
           f"Negative {n_neg * 100:.2f}%  degraded {n_acc_d * 100:.2f}%  speed {n_ms:.2f} ms")
 print(f"  TFLite: {len(blob) / 1e6:.2f} MB, matches Keras on {n_match * 100:.1f}% -> {TFLITE_OUT}")
 print("\n" + ("OK: TFLite conversion correct" if n_match >= 0.98 else "CHECK: TFLite differs from Keras - paste this output"))
+
+
+# ============================================
+# OPTIONAL: quantized files (no retraining)
+# ============================================
+if args.quantize:
+    print("\n" + "=" * 60)
+    print(f"QUANTIZE new {args.variant}  (fp16 and int8 weights, tested on the full test set)")
+    print("=" * 60)
+    n_deg = min(4000, len(Xd))
+    rows = []
+
+    def add_row(label, blob_, path_=None):
+        t0 = time.perf_counter()
+        pred = tflite_predict_all(blob_, X_test, L_test, E_test)
+        pred_d = tflite_predict_all(blob_, Xd[:n_deg], Ld[:n_deg], Ed[:n_deg])
+        _, ms = tflite_run(blob_, X_test, L_test, E_test, 1)
+        rows.append(dict(label=label, mb=len(blob_) / 1e6, ms=ms, path=path_,
+                         fer=float((pred == y4_test).mean()),
+                         neg=float((pred[y4_test == 1] == 1).mean()),
+                         deg=float((pred_d == y4_test[:n_deg]).mean()),
+                         pred=pred))
+        print(f"  {label}: done in {time.perf_counter() - t0:.0f}s", flush=True)
+
+    if ref is not None:
+        add_row("v12.4 float32", r_blob)
+    add_row(f"new {args.variant} float32", blob, TFLITE_OUT)
+    new_f32 = rows[-1]
+    for mode, name in (("fp16", "fp16"), ("dynint8", "int8")):
+        qb = convert_quant(deploy_model, mode)
+        qpath = TFLITE_OUT.replace(".tflite", f"_{mode}.tflite")
+        with open(qpath, "wb") as f:
+            f.write(qb)
+        add_row(f"new {args.variant} {name}", qb, qpath)
+
+    print("\n" + "=" * 60)
+    print("QUANTIZATION COMPARISON  (single pass, same test faces)")
+    print("=" * 60)
+    print(f"  {'':<24}{'size MB':>9}{'ms (PC)':>9}{'FER':>9}{'Negative':>10}{'degraded':>10}{'= new f32':>11}")
+    for r in rows:
+        agree = float((r['pred'] == new_f32['pred']).mean()) * 100
+        print(f"  {r['label']:<24}{r['mb']:>9.2f}{r['ms']:>9.2f}{r['fer'] * 100:>8.2f}%{r['neg'] * 100:>9.2f}%"
+              f"{r['deg'] * 100:>9.2f}%{agree:>10.1f}%")
+    print()
+    for r in rows[-2:]:
+        d_fer = (r['fer'] - new_f32['fer']) * 100
+        d_deg = (r['deg'] - new_f32['deg']) * 100
+        ok = d_fer >= -1.0 and d_deg >= -1.0
+        print(f"  {r['label']:<24} FER {d_fer:+.2f} pts, degraded {d_deg:+.2f} pts vs the new float32 model  ->  "
+              f"{'WITHIN 1 point' if ok else 'MORE than 1 point worse'}   ({r['mb'] / new_f32['mb'] * 100:.0f}% of its size)")
+        print(f"  {'':<24} saved: {r['path']}")
+    print("\nNote: 'ms (PC)' is desktop speed. fp16/int8 can be faster, equal or slower on your phone - test there.")
