@@ -1,15 +1,13 @@
 """
-train_v12_5_lite.py
-Lightweight Mobile-Optimized Emotion Model.
+train_v12_5_lite_clean.py
+Retrains the Lightweight Mobile-Optimized Emotion Model from scratch.
+Target: >80% on all 4 classes while maintaining 1M parameters for max FPS.
 
-This script trains a smaller architecture (~1M params vs 3M) from scratch.
-Adjustments for better learning:
-  - Lower Dropout (0.2 instead of 0.4) so the small model isn't suffocated.
-  - Eased Augmentation (0.25 instead of 0.40) so it learns patterns faster.
-  - Lower AUX7_WEIGHT (0.2) so it focuses on the main 4 classes.
-  - More Epochs (50) and Patience (10) to allow full convergence.
-
-Saves to: models/face_fer2025_hybrid_v12_5_lite/
+Config adjustments vs previous run:
+  - CLASS_W4 Neutral boosted to 1.05 (protects Neutral from Negative weight 1.45).
+  - AUX7_WEIGHT = 0.5 (up from 0.2) -> boosts Negative detection.
+  - AUG_DEG_PROB = 0.10 (down from 0.25) -> less blur, better accuracy.
+  - AUG_NOISE_PROB = 0.10 (down from 0.25) -> less noise, better accuracy.
 """
 import os
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
@@ -31,7 +29,7 @@ keras.config.enable_unsafe_deserialization()
 # CONFIG
 # ============================================
 DATA_PATH   = os.path.expanduser("~/Signify/Signify_Model/landmarks/fer2025_v13_balanced")
-MODELS_PATH = "models/face_fer2025_hybrid_v12_5_lite"
+MODELS_PATH = "models/face_fer2025_hybrid_v12_5_lite_clean"
 
 IMG_SIZE = 48
 NUM_LANDMARKS = 468
@@ -39,21 +37,22 @@ RAW_LANDMARK_DIM = NUM_LANDMARKS * 2
 ENGINEERED_DIM = 26
 
 BATCH_SIZE = 256
-EPOCHS     = 50          # Increased from 35
-BASE_LR    = 1e-3        
+EPOCHS     = 50          # Full run
+BASE_LR    = 1e-3        # Standard for from-scratch training
 MIN_LR_FRAC = 0.1
-PATIENCE   = 10          # Increased from 8
+PATIENCE   = 10          
 SEED       = 42
 
 LABEL_SMOOTH = 0.05
-AUX7_WEIGHT  = 0.2       # Reduced from 0.5 to focus on 4-class task
-CLASS_W4     = np.array([1.0, 1.45, 1.05, 1.0], dtype=np.float32) 
+AUX7_WEIGHT  = 0.5       # Boosted to fix the Negative class!
+# 🆕 Neutral boosted to 1.05 to protect it from the 1.45 Negative weight
+CLASS_W4     = np.array([1.0, 1.45, 1.05, 1.05], dtype=np.float32) 
 
-# --- Degradation augmentation (EASED for small model) ---
-AUG_DEG_PROB  = 0.25     # Reduced from 0.40
+# --- Degradation augmentation (EASED for better clean accuracy) ---
+AUG_DEG_PROB  = 0.10     # Reduced from 0.25
 AUG_DEG_MIN   = 32                       
-AUG_NOISE_PROB = 0.25    # Reduced from 0.40
-AUG_NOISE_MAX = 0.03                     
+AUG_NOISE_PROB = 0.10    # Reduced from 0.25
+AUG_NOISE_MAX = 0.02                     
 AUG_BRIGHT    = 0.10
 AUG_CONTRAST  = (0.9, 1.1)
 JITTER_MIN, JITTER_MAX = 0.0005, 0.005   
@@ -67,49 +66,6 @@ G_NP = np.zeros((7, 4), dtype=np.float32)
 G_NP[np.arange(7), GROUP_MAP] = 1.0
 G_TF = tf.constant(G_NP)
 NEG_SUBS = {0: "Angry", 1: "Disgust", 2: "Fear", 5: "Sad"}
-
-# ============================================
-# ENGINEERED FEATURES — numpy
-# ============================================
-def engineered_features_numpy(L_936):
-    lm = L_936.reshape(-1, NUM_LANDMARKS, 2).astype(np.float32)
-    center = lm.mean(axis=1, keepdims=True)
-    c = lm - center
-    max_d = np.linalg.norm(c, axis=-1).max(axis=1, keepdims=True)[..., None] + 1e-6
-    n = c / max_d
-
-    def dist(a, b): return np.linalg.norm(n[:, a] - n[:, b], axis=-1) + 1e-6
-    def y(i): return n[:, i, 1]
-
-    left_ear_num = dist(159, 145);  left_ear_den = dist(33, 133)
-    right_ear_num = dist(386, 374); right_ear_den = dist(362, 263)
-    left_ear = left_ear_num / left_ear_den
-    right_ear = right_ear_num / right_ear_den
-    mouth_h = dist(13, 14); mouth_w = dist(61, 291)
-    mar = mouth_h / mouth_w
-    mouth_center_y = (y(13) + y(14)) / 2.0
-    corners_avg = (y(61) + y(291)) / 2.0
-    mouth_curve = mouth_center_y - corners_avg
-    lb_above = y(159) - y(105)
-    rb_above = y(386) - y(334)
-    face_aspect = dist(10, 152) / dist(234, 454)
-    eye_avg_y = (y(159) + y(386)) / 2.0
-    nose_vs_eyes = y(1) - eye_avg_y
-
-    return np.stack([
-        left_ear, right_ear, mar, mouth_curve,
-        dist(61, 133), dist(291, 362), dist(105, 159), dist(334, 386), dist(107, 336),
-        lb_above, rb_above, face_aspect,
-        dist(1, 13), dist(152, 14), dist(172, 397), dist(93, 323),
-        nose_vs_eyes,
-        np.abs(left_ear - right_ear),
-        np.abs(y(61) - y(291)),
-        np.abs(lb_above - rb_above),
-        left_ear_den / right_ear_den,
-        corners_avg - y(1),
-        (dist(107, 1) + dist(336, 1)) / 2.0,
-        mouth_w, mouth_h, left_ear_den,
-    ], axis=-1).astype(np.float32)
 
 # ============================================
 # ENGINEERED FEATURES — TensorFlow
@@ -167,14 +123,11 @@ def se_block(x, ratio=8):
 def residual_conv_block(x, filters, stride=1, drop=0.0):
     shortcut = x
     if stride != 1 or x.shape[-1] != filters:
-        shortcut = layers.Conv2D(filters, 1, strides=stride,
-                                 padding='same', use_bias=False)(x)
+        shortcut = layers.Conv2D(filters, 1, strides=stride, padding='same', use_bias=False)(x)
         shortcut = layers.BatchNormalization()(shortcut)
-    x = layers.Conv2D(filters, 3, strides=stride, padding='same',
-                      use_bias=False, kernel_regularizer=regularizers.l2(1e-4))(x)
+    x = layers.Conv2D(filters, 3, strides=stride, padding='same', use_bias=False, kernel_regularizer=regularizers.l2(1e-4))(x)
     x = layers.BatchNormalization()(x); x = layers.Activation('relu')(x)
-    x = layers.Conv2D(filters, 3, padding='same', use_bias=False,
-                      kernel_regularizer=regularizers.l2(1e-4))(x)
+    x = layers.Conv2D(filters, 3, padding='same', use_bias=False, kernel_regularizer=regularizers.l2(1e-4))(x)
     x = layers.BatchNormalization()(x)
     x = se_block(x)
     x = layers.Add()([x, shortcut])
@@ -195,9 +148,7 @@ def residual_mlp_block(x, units, drop=0.2):
     return x
 
 def build_all():
-    # --- 1. LITE IMAGE BRANCH ---
     img_input = layers.Input(shape=(IMG_SIZE, IMG_SIZE, 1), name="image")
-    
     xi = layers.Conv2D(16, 3, padding='same', use_bias=False)(img_input)
     xi = layers.BatchNormalization()(xi); xi = layers.Activation('relu')(xi)
     xi = residual_conv_block(xi, 16,  drop=0.10)
@@ -205,13 +156,10 @@ def build_all():
     xi = residual_conv_block(xi, 64,  stride=2, drop=0.20)
     xi = residual_conv_block(xi, 128, stride=2, drop=0.25)
     xi = layers.GlobalAveragePooling2D()(xi)
-    
-    # SMALLER Dense + LOWER DROPOUT (0.2)
     xi = layers.Dense(64, use_bias=False)(xi)
     xi = layers.BatchNormalization()(xi); xi = layers.Activation('relu')(xi)
     xi = layers.Dropout(0.2)(xi)
 
-    # --- 2. LITE LANDMARK BRANCH ---
     lm_input = layers.Input(shape=(RAW_LANDMARK_DIM,), name='landmarks')
     eng_input = layers.Input(shape=(ENGINEERED_DIM,), name='engineered')
 
@@ -223,32 +171,26 @@ def build_all():
     flat = layers.Reshape((RAW_LANDMARK_DIM,), name='lm_flat')(normed)
 
     lm_combined = layers.Concatenate(name='lm_plus_eng')([flat, eng_input])
-    
-    # SMALLER MLP + LOWER DROPOUT (0.2)
     xl = residual_mlp_block(lm_combined, 256, drop=0.2)
     xl = residual_mlp_block(xl,           128, drop=0.2)
     xl = residual_mlp_block(xl,            64, drop=0.2)
 
-    # --- 3. FUSION ---
     combined = layers.Concatenate()([xi, xl])
-    
     combined = layers.Dense(64, use_bias=False)(combined)
     combined = layers.BatchNormalization()(combined)
     combined = layers.Activation('relu')(combined)
-    feat = layers.Dropout(0.2)(combined) # LOWER DROPOUT (0.2)
+    feat = layers.Dropout(0.2)(combined)
 
     inputs = [img_input, lm_input, eng_input]
 
-    # 7-class head (trained from scratch)
     head7 = layers.Dense(7, activation='softmax', name='head7')
     p7 = head7(feat)
-
     group4 = layers.Dense(4, use_bias=False, trainable=False, name='group4',
                           kernel_initializer=keras.initializers.Constant(G_NP))
     p4 = group4(p7)
 
-    train_model = models.Model(inputs, p7, name='emotion_v12_5_lite_train')
-    deploy_model = models.Model(inputs, p4, name='emotion_v12_5_lite')
+    train_model = models.Model(inputs, p7, name='emotion_v12_5_clean_train')
+    deploy_model = models.Model(inputs, p4, name='emotion_v12_5_clean')
     return train_model, deploy_model
 
 # ============================================
@@ -376,15 +318,15 @@ if __name__ == "__main__":
     ]
 
     print("\n" + "=" * 60)
-    print(f"TRAINING v12.5 LITE (epochs={EPOCHS}, lr={BASE_LR}, steps/epoch={steps_per_epoch})")
+    print(f"TRAINING v12.5 CLEAN LITE (epochs={EPOCHS}, lr={BASE_LR}, steps/epoch={steps_per_epoch})")
     print("=" * 60)
     train_model.fit(train_ds, validation_data=val_ds, epochs=EPOCHS, callbacks=cbs, verbose=1)
 
     if os.path.exists(best_path):
         train_model.load_weights(best_path)
 
-    print("\n" + "=" * 60); print("EVALUATING v12.5 LITE"); print("=" * 60)
+    print("\n" + "=" * 60); print("EVALUATING v12.5 CLEAN LITE"); print("=" * 60)
     pred, p4 = evaluate(deploy_model, X_test, L_test, E_test, y_test, "FER test")
 
-    deploy_model.save(f"{MODELS_PATH}/emotion_v12_5_lite.keras")
-    print(f"\nSaved: {MODELS_PATH}/emotion_v12_5_lite.keras")
+    deploy_model.save(f"{MODELS_PATH}/emotion_v12_5_lite_clean.keras")
+    print(f"\nSaved: {MODELS_PATH}/emotion_v12_5_lite_clean.keras")
