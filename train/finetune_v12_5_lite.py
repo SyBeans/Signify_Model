@@ -1,7 +1,8 @@
 """
 finetune_v12_5_lite.py
-Takes the v12.5 Lite model and fine-tunes it on clean data to push 
-all classes past 80% accuracy without losing mobile FPS.
+Takes the v12.5 Clean Lite model (79.7%) and fine-tunes it.
+Target: Push Negative over 80% by boosting weight to 1.60, AUX7 to 0.6, 
+and removing blur/noise.
 """
 import os
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
@@ -21,7 +22,7 @@ keras.config.enable_unsafe_deserialization()
 # CONFIG
 # ============================================
 DATA_PATH   = os.path.expanduser("~/Signify/Signify_Model/landmarks/fer2025_v13_balanced")
-BASE_MODEL  = "models/face_fer2025_hybrid_v12_5_lite/emotion_v12_5_lite.keras"
+BASE_MODEL  = "models/face_fer2025_hybrid_v12_5_lite_clean/emotion_v12_5_lite_clean.keras"
 MODELS_PATH = "models/face_fer2025_hybrid_v12_5_lite_ft"
 
 IMG_SIZE = 48
@@ -36,10 +37,13 @@ PATIENCE   = 5
 SEED       = 42
 
 LABEL_SMOOTH = 0.05
-AUX7_WEIGHT  = 0.5       # INCREASED to 0.5 to fix the Negative class!
-CLASS_W4     = np.array([1.0, 1.45, 1.05, 1.0], dtype=np.float32) 
+AUX7_WEIGHT  = 0.6       # 🆕 Boosted from 0.5 to push Sad/Fear
+# 🆕 Negative boosted to 1.60 to push past 80%, Neutral stays at 1.05
+CLASS_W4     = np.array([1.0, 1.60, 1.05, 1.05], dtype=np.float32) 
 
-# --- LIGHTER AUGMENTATION ---
+# 🆕 NO DEGRADATION (Clean images for max test accuracy)
+AUG_DEG_PROB  = 0.0
+AUG_NOISE_PROB = 0.0
 AUG_BRIGHT    = 0.05
 AUG_CONTRAST  = (0.95, 1.05)
 JITTER_MIN, JITTER_MAX = 0.0003, 0.0015   
@@ -244,10 +248,8 @@ if __name__ == "__main__":
     if not os.path.exists(BASE_MODEL):
         raise FileNotFoundError(f"Base model not found: {BASE_MODEL}")
     
-    # 🆕 FIX: Consistently use 'base_model' everywhere
     base_model = keras.models.load_model(BASE_MODEL, safe_mode=False)
     
-    # Transfer weights layer by layer (ignores the extra group4 layer)
     print("Transferring weights...")
     for layer in train_model.layers:
         if len(layer.get_weights()) > 0:
@@ -259,7 +261,7 @@ if __name__ == "__main__":
                 
     print("✅ Weights loaded successfully.")
     
-    # 🆕 SANITY CHECK: Make sure it actually loaded!
+    # SANITY CHECK
     X_check = np.load(f"{DATA_PATH}/X_test.npy")[:200].astype(np.float32)
     L_check = np.load(f"{DATA_PATH}/L_test.npy")[:200].astype(np.float32)
     E_check = np.load(f"{DATA_PATH}/E_test.npy")[:200].astype(np.float32)
@@ -267,10 +269,10 @@ if __name__ == "__main__":
     
     p_check = deploy_model.predict([X_check, L_check, E_check], verbose=0)
     acc_check = (np.argmax(p_check, 1) == y_check).mean() * 100
-    print(f"\nSanity check acc: {acc_check:.2f}% (should be ~77%)")
+    print(f"\nSanity check acc: {acc_check:.2f}% (should be ~79%)")
     
-    if acc_check < 50.0:
-        raise SystemExit("❌ Weights failed to load correctly! (Sanity check < 50%)")
+    if acc_check < 70.0:
+        raise SystemExit("❌ Weights failed to load correctly! (Sanity check < 70%)")
 
     print("\nLoading training data...")
     X_train = np.load(f"{DATA_PATH}/X_train.npy").astype(np.float32)
@@ -323,4 +325,3 @@ if __name__ == "__main__":
 
     deploy_model.save(f"{MODELS_PATH}/emotion_v12_5_lite_ft.keras")
     print(f"\n✅ Saved final model: {MODELS_PATH}/emotion_v12_5_lite_ft.keras")
-    print("Next: Re-export to TFLite using the export script.")
