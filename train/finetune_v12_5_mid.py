@@ -23,7 +23,7 @@ keras.config.enable_unsafe_deserialization()
 # CONFIG
 # ============================================
 DATA_PATH   = os.path.expanduser("~/Signify/Signify_Model/landmarks/fer2025_v13_balanced")
-BASE_MODEL  = "models/face_fer2025_hybrid_v12_5_mid/emotion_v12_5_mid_165.keras"
+BASE_MODEL  = "models/face_fer2025_hybrid_v12_5_mid/emotion_v12_5_mid.keras"
 MODELS_PATH = "models/face_fer2025_hybrid_v12_5_mid_ft_165"
 
 IMG_SIZE = 48
@@ -39,7 +39,7 @@ SEED       = 42
 
 LABEL_SMOOTH = 0.05
 AUX7_WEIGHT  = 0.6       # Kept strong for Sad/Fear
-CLASS_W4     = np.array([1.0, 1.65, 1.05, 1.05], dtype=np.float32) # Negative pushed to 1.60
+CLASS_W4     = np.array([1.0, 1.65, 1.05, 1.05], dtype=np.float32) # Negative pushed to 1.65
 
 # --- NO DEGRADATION for the final accuracy push ---
 AUG_DEG_PROB  = 0.0
@@ -324,5 +324,5 @@ if __name__ == "__main__":
     print("\n" + "=" * 60); print("EVALUATING FINE-TUNED MODEL"); print("=" * 60)
     evaluate(deploy_model, X_test, L_test, E_test, y_test, "FER test")
 
-    deploy_model.save(f"{MODELS_PATH}/emotion_v12_5_mid_ft.keras")
-    print(f"\n✅ Saved final model: {MODELS_PATH}/emotion_v12_5_mid_ft.keras")
+    deploy_model.save(f"{MODELS_PATH}/emotion_v12_5_mid_ft_165.keras")
+    print(f"\n✅ Saved final model: {MODELS_PATH}/emotion_v12_5_mid_ft_165.keras")
