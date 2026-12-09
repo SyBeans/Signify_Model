@@ -1,0 +1,19 @@
+nohup: ignoring input
+2026-12-09 13:46:35.892421: E external/local_xla/xla/stream_executor/cuda/cuda_fft.cc:479] Unable to register cuFFT factory: Attempting to register factory for plugin cuFFT when one has already been registered
+2026-12-09 13:46:35.916254: E external/local_xla/xla/stream_executor/cuda/cuda_dnn.cc:10575] Unable to register cuDNN factory: Attempting to register factory for plugin cuDNN when one has already been registered
+2026-12-09 13:46:35.916375: E external/local_xla/xla/stream_executor/cuda/cuda_blas.cc:1442] Unable to register cuBLAS factory: Attempting to register factory for plugin cuBLAS when one has already been registered
+/home/syy/Signify/Signify_Model/venv_train/lib/python3.12/site-packages/keras/src/trainers/epoch_iterator.py:74: UserWarning: `shuffle=True` was passed, but will be ignored since the data `x` was provided as a tf.data.Dataset. The Dataset is expected to already be shuffled (via `.shuffle(buffer_size)`).
+  self.data_adapter = data_adapters.get_data_adapter(
+
+Building MID model & loading weights
+Transferring weights...
+✅ Weights loaded successfully.
+
+Sanity check acc: 85.50% (should be ~83%)
+
+Loading training data...
+
+============================================================
+FINE-TUNING v12.5 MID (epochs=15, lr=2e-05)
+============================================================
+Epoch 1/15
