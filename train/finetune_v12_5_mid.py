@@ -23,8 +23,8 @@ keras.config.enable_unsafe_deserialization()
 # CONFIG
 # ============================================
 DATA_PATH   = os.path.expanduser("~/Signify/Signify_Model/landmarks/fer2025_v13_balanced")
-BASE_MODEL  = "models/face_fer2025_hybrid_v12_5_mid/emotion_v12_5_mid.keras"
-MODELS_PATH = "models/face_fer2025_hybrid_v12_5_mid_ft"
+BASE_MODEL  = "models/face_fer2025_hybrid_v12_5_mid/emotion_v12_5_mid_165.keras"
+MODELS_PATH = "models/face_fer2025_hybrid_v12_5_mid_ft_165"
 
 IMG_SIZE = 48
 NUM_LANDMARKS = 468
@@ -39,7 +39,7 @@ SEED       = 42
 
 LABEL_SMOOTH = 0.05
 AUX7_WEIGHT  = 0.6       # Kept strong for Sad/Fear
-CLASS_W4     = np.array([1.0, 1.60, 1.05, 1.05], dtype=np.float32) # Negative pushed to 1.60
+CLASS_W4     = np.array([1.0, 1.65, 1.05, 1.05], dtype=np.float32) # Negative pushed to 1.60
 
 # --- NO DEGRADATION for the final accuracy push ---
 AUG_DEG_PROB  = 0.0
