@@ -2,7 +2,7 @@
 sign_models_v6.py
 Model builders shared by train_model_v6.py, eval_phone_like.py, convert_v6_tflite.py.
 Input  : [1, 30, 252]  (same as v5 -> the app's input code does not change)
-Output : 106 softmax   (same labels as v5)
+Output : NUM_CLASSES softmax (= labels in merged/master_labels.json; 106 before custom phrases)
 
 Variants
   v5   : v5 architecture, NO augmentation   (baseline retrained on the SAME data)
@@ -19,7 +19,25 @@ from keras import layers, models
 
 NUM_FRAMES = 30
 NUM_FEATURES = 252
-NUM_CLASSES = 106
+
+
+def _detect_num_classes(default=106):
+    """Class count = number of labels in the merged data's master_labels.json
+    (written by merge_custom_signs.py), so it follows every new merge automatically.
+    Falls back to `default` only if that file cannot be read."""
+    p = os.path.expanduser("~/Signify/Signify_Model/landmarks/merged/master_labels.json")
+    try:
+        with open(p) as f:
+            obj = json.load(f)
+        if isinstance(obj, list) and len(obj) > 0:
+            return len(obj)
+    except Exception:
+        pass
+    print(f"WARNING: could not read {p} - using NUM_CLASSES = {default}")
+    return default
+
+
+NUM_CLASSES = _detect_num_classes()
 
 # name: (architecture, hand-shape normalisation, augmentation)
 VARIANTS = {
