@@ -75,7 +75,9 @@ y_test = np.load(f"{DATA_PATH}/y_test.npy").astype(np.int32)
 print(f"train {X_all.shape}  test {X_test.shape}  classes {len(np.unique(y_all))}")
 print(f"per-class samples: min {np.bincount(y_all).min()}  max {np.bincount(y_all).max()}")
 assert X_all.shape[1:] == (30, 252), "unexpected data layout"
-assert len(np.unique(y_all)) == NUM_CLASSES, "expected 106 classes in train"
+assert len(np.unique(y_all)) == NUM_CLASSES, (
+    f"labels file has {NUM_CLASSES} classes but y_train has {len(np.unique(y_all))} - "
+    "a class has no training samples (check custom_data / team_data) or the merge is out of date")
 
 labels = load_labels(DATA_PATH, LABELS_JSON)
 if labels is not None:
