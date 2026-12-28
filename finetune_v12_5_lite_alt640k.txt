@@ -1,0 +1,20 @@
+nohup: ignoring input
+2026-12-28 09:47:31.761658: E external/local_xla/xla/stream_executor/cuda/cuda_fft.cc:479] Unable to register cuFFT factory: Attempting to register factory for plugin cuFFT when one has already been registered
+2026-12-28 09:47:31.785500: E external/local_xla/xla/stream_executor/cuda/cuda_dnn.cc:10575] Unable to register cuDNN factory: Attempting to register factory for plugin cuDNN when one has already been registered
+2026-12-28 09:47:31.785592: E external/local_xla/xla/stream_executor/cuda/cuda_blas.cc:1442] Unable to register cuBLAS factory: Attempting to register factory for plugin cuBLAS when one has already been registered
+/home/syy/Signify/Signify_Model/venv_train/lib/python3.12/site-packages/keras/src/trainers/epoch_iterator.py:74: UserWarning: `shuffle=True` was passed, but will be ignored since the data `x` was provided as a tf.data.Dataset. The Dataset is expected to already be shuffled (via `.shuffle(buffer_size)`).
+  self.data_adapter = data_adapters.get_data_adapter(
+
+Building ALT 640K model & loading Stage 1 weights
+Transferring weights...
+✅ Weights loaded successfully.
+
+Sanity check acc: 83.00% (expect ~79-81% if alt stage 1 was healthy)
+
+Loading training data...
+
+============================================================
+FINE-TUNING ALT 640K (epochs=15, lr=2e-05, Neg Weight=1.65)
+============================================================
+Epoch 1/15
+[1m  1/500[0m [37m━━━━━━━━━━━━━━━━━━━━[0m [1m2:28:35[0m 18s/step - acc4: 0.8008 - loss: 1.5818[1m  2/500[0m [37m━━━━━━━━━━━━━━━━━━━━[0m [1m16:57[0m 2s/step - acc4: 0.7930 - loss: 1.5433   [1m  3/500[0m [37m━━━━━━━━━━━━━━━━━━━━[0m [1m16:44[0m 2s/step - acc4: 0.8008 - loss: 1.4966
